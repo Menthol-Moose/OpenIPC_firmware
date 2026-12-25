@@ -38,9 +38,20 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq busybox-static
       - run: bash .github/scripts/test_load_goke.sh
+      - run: bash .github/scripts/test_load_goke_gk710x.sh
       - run: bash .github/scripts/test_load_novatek.sh
+      - run: bash .github/scripts/test_load_opennovatek.sh
+      - name: Re-run the opennovatek load_novatek suite against the stripped forms that ship
+        run: |
+          for f in general/package/opennovatek/files/*/load_novatek; do
+            d=/tmp/opennovatek/$(basename "$(dirname "$f")")
+            mkdir -p "$d"
+            awk -f general/scripts/strip-shell-comments.awk "$f" > "$d/load_novatek"
+          done
+          SCRIPT_DIR=/tmp/opennovatek bash .github/scripts/test_load_opennovatek.sh
       - run: bash .github/scripts/test_load_fullhan.sh
       - run: bash .github/scripts/test_load_fullhan_v100.sh
+      - run: bash .github/scripts/test_load_fullhan_fh865x.sh
       # The build strips whole-line comments from shipped scripts; run the
       # suite against that form too, since it is the one cameras execute.
       - name: Re-run the V100 load_fullhan suite against the stripped form that ships
@@ -53,14 +64,72 @@ jobs:
           awk -f general/scripts/strip-shell-comments.awk \
             general/package/fullhan-osdrv-fh8852v200/files/script/load_fullhan > /tmp/load_fullhan.stripped
           SCRIPT_UNDER_TEST=/tmp/load_fullhan.stripped bash .github/scripts/test_load_fullhan.sh
+      - name: Re-run the FH865x load_fullhan suite against the stripped form that ships
+        run: |
+          awk -f general/scripts/strip-shell-comments.awk \
+            general/package/fullhan-osdrv-fh865x/files/script/load_fullhan > /tmp/load_fullhan_fh865x.stripped
+          SCRIPT_UNDER_TEST=/tmp/load_fullhan_fh865x.stripped bash .github/scripts/test_load_fullhan_fh865x.sh
       - run: bash .github/scripts/test_load_hisilicon_layout.sh
 
-  sysupgrade-verify:
-    name: sysupgrade rootfs verification
+  # The sysupgrade suite is the one slow job here -- about 16 minutes a pass,
+  # run twice (as in git, then comment-stripped) -- and it reads six files.
+  # A PR that touches none of them, a sensor arm in a load script say, paid
+  # half an hour for a verdict on code it did not change. This job decides,
+  # and it always runs: a paths: trigger filter would leave the required
+  # Shell Tests Gate pending forever on the PRs it filtered out.
+  #
+  # It diffs the two commits the event names, not the PR's current file list:
+  # a re-run of an older revision keeps that revision's base and head, while
+  # the PR may since have been force-pushed to other files. --no-renames lists
+  # both sides of a rename. A treeless fetch is about 3 MB and a second. It
+  # runs the suite on a dispatch, and whenever the commits or their diff
+  # cannot be had: unsure means run.
+  select:
+    name: Select shell tests
     if: >-
       github.repository == 'OpenIPC/firmware' ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && !github.event.repository.private)
+    runs-on: ubuntu-latest
+    outputs:
+      sysupgrade: ${{ steps.pick.outputs.sysupgrade }}
+    steps:
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -u
+          run=true
+          if [ "$EVENT" = pull_request ] && [ -n "$BASE" ] && [ -n "$HEAD" ] &&
+            git init -q sel && cd sel && git remote add origin "$REPO" &&
+            git fetch -q --filter=tree:0 origin "$BASE" "$HEAD" &&
+            files=$(git diff --name-only --no-renames "$BASE...$HEAD"); then
+            # What test_sysupgrade.sh reads: the script, the stripper the
+            # second pass runs it through, busybox's CONFIG_TIMEOUT and
+            # S41bootmsg; plus the suite and this workflow.
+            if printf '%s\n' "$files" | grep -q -x -E \
+              'general/overlay/usr/sbin/sysupgrade|general/scripts/strip-shell-comments\.awk|general/package/busybox/busybox\.config|general/overlay/etc/init\.d/S41bootmsg|\.github/scripts/test_sysupgrade\.sh|\.github/workflows/shell-tests\.yml'; then
+              echo "sysupgrade suite: an input changed in $BASE...$HEAD"
+            else
+              run=false
+              echo "sysupgrade suite: none of its inputs changed in $BASE...$HEAD"
+            fi
+          else
+            echo "sysupgrade suite: no diff for this event, running it"
+          fi
+          echo "sysupgrade=$run" >> "$GITHUB_OUTPUT"
+
+  sysupgrade-verify:
+    name: sysupgrade rootfs verification
+    needs: select
+    if: >-
+      needs.select.outputs.sysupgrade == 'true' && (
+      github.repository == 'OpenIPC/firmware' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && !github.event.repository.private))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -115,6 +184,15 @@ jobs:
             general/package/openipc-failsafe/files/failsafe-log > /tmp/failsafe-log.stripped
           SRC=/tmp/failsafe-log.stripped bash .github/scripts/test_failsafe_log.sh
 
+      # bootcount-clear writes physical memory: only where the bootloader's
+      # command line or the device tree says the boot counter is.
+      - run: bash .github/scripts/test_bootcount_clear.sh
+      - name: Re-run bootcount-clear against the stripped form that actually ships
+        run: |
+          awk -f general/scripts/strip-shell-comments.awk \
+            general/package/openipc-failsafe/files/bootcount-clear > /tmp/bootcount-clear.stripped
+          SRC=/tmp/bootcount-clear.stripped bash .github/scripts/test_bootcount_clear.sh
+
   majestic-supervise:
     name: majestic restarted after a crash, never in a loop
     if: >-
@@ -165,6 +243,12 @@ jobs:
             general/overlay/usr/share/udhcpc/default.script > /tmp/default.script.stripped
           S40=/tmp/S40network.stripped DS=/tmp/default.script.stripped \
             bash .github/scripts/test_network_failover.sh
+      - run: bash .github/scripts/test_wlanap.sh
+      - name: Re-run S41wlanap against the comment-stripped form
+        run: |
+          awk -f general/scripts/strip-shell-comments.awk \
+            general/package/openipc-wifi-ap/files/S41wlanap > /tmp/S41wlanap.stripped
+          SRC=/tmp/S41wlanap.stripped bash .github/scripts/test_wlanap.sh
 
   camera-mac:
     name: the MAC the camera gives itself
@@ -206,6 +290,28 @@ jobs:
           awk -f general/scripts/strip-shell-comments.awk \
             general/overlay/init > /tmp/init.stripped
           SRC=/tmp/init.stripped bash .github/scripts/test_init_overlay.sh
+
+  automount-card-check:
+    name: a card that lost power is checked before it is mounted
+    if: >-
+      github.repository == 'OpenIPC/firmware' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && !github.event.repository.private)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The checkers the images carry come from dosfstools and exfatprogs;
+      # the runner's are the same versions Buildroot pins.
+      - name: Install busybox and the filesystem tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq busybox-static dosfstools exfatprogs mtools
+      - run: bash .github/scripts/test_automount_card_check.sh
+      - name: Re-run against the stripped form that actually ships
+        run: |
+          awk -f general/scripts/strip-shell-comments.awk \
+            general/overlay/lib/mdev/automount.sh > /tmp/automount.stripped
+          SRC=/tmp/automount.stripped bash .github/scripts/test_automount_card_check.sh
 
   # Only sysupgrade was ever parse-checked; every other script in the image --
   # the init scripts, /etc/profile, /init on initramfs boards, the vendor load_*
@@ -306,6 +412,7 @@ jobs:
   shell-tests-gate:
     name: Shell Tests Gate
     needs:
+      - select
       - load-hisilicon-parsing
       - sysupgrade-verify
       - camera-mac
@@ -317,6 +424,7 @@ jobs:
       - build-request
       - network-failover
       - vigil-supervise
+      - automount-card-check
     # always() so the gate reports when a needed job fails, but not on a run
     # whose jobs the guard above deliberately skipped. Upstream the added
     # disjunct is true, so this reduces to always().
@@ -329,13 +437,21 @@ jobs:
     steps:
       - name: Require every shell test to succeed
         run: |
-          echo "load-hisilicon=${{ needs.load-hisilicon-parsing.result }} sysupgrade=${{ needs.sysupgrade-verify.result }} camera-mac=${{ needs.camera-mac.result }} init-overlay=${{ needs.init-overlay.result }} crashlog=${{ needs.crashlog-capture.result }} excludes=${{ needs.excludes-report.result }} ca-bundle=${{ needs.ca-bundle-lite.result }} shell-parse=${{ needs.shipped-shell-parse.result }} build-request=${{ needs.build-request.result }} network-failover=${{ needs.network-failover.result }} vigil=${{ needs.vigil-supervise.result }}"
+          echo "select=${{ needs.select.result }} load-hisilicon=${{ needs.load-hisilicon-parsing.result }} sysupgrade=${{ needs.sysupgrade-verify.result }} camera-mac=${{ needs.camera-mac.result }} init-overlay=${{ needs.init-overlay.result }} crashlog=${{ needs.crashlog-capture.result }} excludes=${{ needs.excludes-report.result }} ca-bundle=${{ needs.ca-bundle-lite.result }} shell-parse=${{ needs.shipped-shell-parse.result }} build-request=${{ needs.build-request.result }} network-failover=${{ needs.network-failover.result }} vigil=${{ needs.vigil-supervise.result }} card-check=${{ needs.automount-card-check.result }}"
           # 'skipped' is not accepted, for the reason given in lint.yml: a
           # skipped job would take this context green having checked nothing.
           if [ "${{ needs.load-hisilicon-parsing.result }}" != "success" ]; then
             echo "::error::load_hisilicon os_mem_size derivation did not succeed"; exit 1
           fi
-          if [ "${{ needs.sysupgrade-verify.result }}" != "success" ]; then
+          # The one skip accepted: the selector ran, succeeded, and found none
+          # of the suite's inputs in the PR. Any other skip still fails.
+          if [ "${{ needs.select.result }}" != "success" ]; then
+            echo "::error::the shell test selector did not succeed"; exit 1
+          fi
+          if [ "${{ needs.select.outputs.sysupgrade }}" = "false" ] &&
+            [ "${{ needs.sysupgrade-verify.result }}" = "skipped" ]; then
+            echo "sysupgrade rootfs verification not needed: none of its inputs changed"
+          elif [ "${{ needs.sysupgrade-verify.result }}" != "success" ]; then
             echo "::error::sysupgrade rootfs verification did not succeed"; exit 1
           fi
           if [ "${{ needs.build-request.result }}" != "success" ]; then
@@ -346,6 +462,9 @@ jobs:
           fi
           if [ "${{ needs.vigil-supervise.result }}" != "success" ]; then
             echo "::error::S95vigil supervisor tests did not succeed"; exit 1
+          fi
+          if [ "${{ needs.automount-card-check.result }}" != "success" ]; then
+            echo "::error::the card check before mounting did not succeed"; exit 1
           fi
           if [ "${{ needs.camera-mac.result }}" != "success" ]; then
             echo "::error::the MAC the camera gives itself did not succeed"; exit 1

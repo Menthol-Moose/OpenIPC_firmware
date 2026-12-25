@@ -80,10 +80,20 @@ if [ "$1" = "rtl8188eu-generic" ]; then
 	exit 0
 fi
 
-# Generic RTL8188FU
+# Generic RTL8188FU. wlan0 appears only once the driver has probed the
+# adapter, which can still be enumerating on USB when S40network gets here --
+# and in failsafe-rescue, which runs S40network a few seconds earlier than a
+# normal boot does, it was: ifup found no wlan0 and the camera stayed off the
+# network (#3097). Wait for it, as aic8800-generic does.
 if [ "$1" = "rtl8188fu-generic" ]; then
-	modprobe 8188fu
-	exit 0
+	modprobe 8188fu || exit 1
+	i=0
+	while [ ! -e /sys/class/net/wlan0 ] && [ $i -lt 15 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ -e /sys/class/net/wlan0 ]
+	exit $?
 fi
 
 # Generic RTL8733BU
@@ -184,6 +194,27 @@ if [ "$1" = "atbm603x-ak3918ev300l-hvt3610s3" ]; then
 	set_gpio 70 1
 	modprobe atbm603x_wifi_usb 2>/dev/null || modprobe atbm603x_comb_wifi_usb
 	exit 0
+fi
+
+# AK3918AV100 oQo ICF001 Tivi: an RTL8733BU on USB, powered from GPIO 98 --
+# the line the EVB drives as mmc2's SDIO card power, which this board has no
+# use for (no SDIO device), so the rail is raised from here, as the stock
+# firmware does from userspace. ak_hcd comes from /etc/modules, so the USB
+# host is already up when S40network runs this: with the rail rising after
+# probe the host picks the dongle up as a hot-plug, and wlan0 needs the
+# enumeration and the firmware load on top, so wait for it -- there is no
+# wired port to fall back to.
+if [ "$1" = "rtl8733bu-oqo-icf001" ]; then
+	set_gpio 98 1
+	modprobe 8733bu || exit 1
+	# wlan0 appears once the dongle has enumerated and taken its firmware
+	i=0
+	while [ ! -e /sys/class/net/wlan0 ] && [ $i -lt 15 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ -e /sys/class/net/wlan0 ]
+	exit $?
 fi
 
 # GK7205V300 Vase
@@ -477,8 +508,9 @@ if [ "$1" = "atbm606x-xm232-x6s-weq-h" ]; then
 	exit $?
 fi
 
-# XM535W1 X2W-WNG: ATBM6012B-X
-if [ "$1" = "atbm603x-xm535w1-x2w-wng" ]; then
+# ATBM603x on the V200 USB host with its power pad on 163: XM535W1 X2W-WNG,
+# XM530V200 X2-WQ, X2-WQ-M, X2-WR and K80XV40
+if [ "$1" = "atbm603x-xm-v200-pad163" ] || [ "$1" = "atbm603x-xm535w1-x2w-wng" ]; then
 	xm_v200_wifi 163 atbm603x_comb_wifi_usb
 	exit $?
 fi
@@ -504,6 +536,44 @@ if [ "$1" = "atbm603x-xm530" ]; then
 	done
 	[ -e /sys/class/net/wlan0 ]
 	exit $?
+fi
+
+# XM530/XM550 Montage Lynx iw6700 (USB f000:6700), the module Xiongmai ships
+# as xm711.ko. It is built against the vendor's backported cfg80211, which is
+# kept out of the depmod tree; modprobe xm711 would resolve its dependency to
+# the kernel's own cfg80211 module instead. So both load by path, and only if
+# not yet loaded: insmod refuses a loaded module, and S40network runs this
+# profile again on a restart. The driver names its interface eth2 and nothing
+# else renames it, so S40network found no wlan0 (majestic#471); it is renamed
+# here while still down. The power GPIO is the board's, from wifipdn, as for
+# atbm603x-xm530.
+if [ "$1" = "iw6700-xm530" ]; then
+	pdn=$(fw_printenv -n wifipdn 2>/dev/null)
+	if [ -z "$pdn" ]; then
+		echo "iw6700-xm530: wifipdn is not set" >&2
+		exit 1
+	fi
+	modprobe dwc_otg || exit 1
+	modprobe wifi_pdn value="$pdn" || exit 1
+	modprobe compat || exit 1
+	grep -q '^cfg80211 ' /proc/modules ||
+		insmod /usr/lib/xiongmai/cfg80211.ko || exit 1
+	grep -q '^xm711 ' /proc/modules ||
+		insmod /lib/modules/3.10.103+/xiongmai/xm711.ko || exit 1
+	i=0
+	while [ ! -e /sys/class/net/eth2 ] && [ ! -e /sys/class/net/wlan0 ] &&
+		[ $i -lt 10 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	if [ -e /sys/class/net/eth2 ]; then
+		ip link set dev eth2 name wlan0 || exit 1
+	fi
+	if [ ! -e /sys/class/net/wlan0 ]; then
+		echo "iw6700-xm530: the adapter did not come up as eth2" >&2
+		exit 1
+	fi
+	exit 0
 fi
 
 # FH8852V200 RTL8733BU (USB 0bda:f72b). Nothing else loads the dwc2 USB host

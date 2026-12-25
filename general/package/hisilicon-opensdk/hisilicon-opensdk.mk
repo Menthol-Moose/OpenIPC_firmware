@@ -5,7 +5,7 @@
 ################################################################################
 
 HISILICON_OPENSDK_SITE = $(call github,openipc,openhisilicon,$(HISILICON_OPENSDK_VERSION))
-HISILICON_OPENSDK_VERSION = 9a71ac607d7f05d5486057887c3082a4b3c3fbfc
+HISILICON_OPENSDK_VERSION = 33dc600fe585bb3dca0d19f279afb03b0e6e85ed
 
 HISILICON_OPENSDK_LICENSE = GPL-3.0
 HISILICON_OPENSDK_LICENSE_FILES = LICENSE
@@ -43,6 +43,9 @@ HISILICON_OPENSDK_DEPENDENCIES += hisilicon-osdrv-hi3536dv100
 endif
 ifeq ($(BR2_PACKAGE_HISILICON_OSDRV_HI3521DV100),y)
 HISILICON_OPENSDK_DEPENDENCIES += hisilicon-osdrv-hi3521dv100
+endif
+ifeq ($(BR2_PACKAGE_HISILICON_OSDRV_HI3536CV100),y)
+HISILICON_OPENSDK_DEPENDENCIES += hisilicon-osdrv-hi3536cv100
 endif
 ifeq ($(BR2_PACKAGE_HISILICON_OSDRV_HI3536V100),y)
 HISILICON_OPENSDK_DEPENDENCIES += hisilicon-osdrv-hi3536v100
@@ -151,9 +154,9 @@ define HISILICON_OPENSDK_BUILD_CMDS
 endef
 endif
 # hi3536dv100 is kernel-only too: the SDK has no userspace source, and its
-# libraries ship from hisilicon-osdrv-hi3536dv100. hi3521dv100 likewise, from
-# hisilicon-osdrv-hi3521dv100.
-ifneq ($(filter hi3536dv100 hi3521dv100,$(OPENIPC_SOC_FAMILY)),)
+# libraries ship from hisilicon-osdrv-hi3536dv100. hi3521dv100 and hi3536cv100
+# likewise, from their hisilicon-osdrv packages.
+ifneq ($(filter hi3536dv100 hi3521dv100 hi3536cv100,$(OPENIPC_SOC_FAMILY)),)
 define HISILICON_OPENSDK_BUILD_CMDS
 	@:
 endef
@@ -296,6 +299,7 @@ HISILICON_OPENSDK_SENSORS_hi3516cv200 = \
 	aptina_9m034/libsns_9m034 \
 	aptina_ar0230/libsns_ar0230 \
 	ar0130/libsns_ar0130 \
+	galaxycore_gc2053/libsns_gc2053 \
 	omnivision_ov2710/libsns_ov2710 \
 	omnivision_ov2718/libsns_ov2718 \
 	omnivision_ov9712/libsns_ov9712 \
@@ -339,7 +343,8 @@ HISILICON_OPENSDK_SENSORS_hi3519dv500 = \
 	smart_sc450ai/libsns_sc450ai \
 	smart_sc850sl/libsns_sc850sl \
 	sony_imx347_slave/libsns_imx347_slave \
-	sony_imx515/libsns_imx515
+	sony_imx515/libsns_imx515 \
+	sony_imx664/libsns_imx664
 
 # gk7205v500 builds the V4 drivers (sensor/hi3516ev200) against the XMedia
 # API. Only the sensors this family's boards carry are installed: the lite
@@ -876,6 +881,23 @@ define HISILICON_OPENSDK_INSTALL_TARGET_CMDS
 	done
 endef
 
+# hi3536cv100: as hi3521dv100 (the same die and kernel), from the module set
+# of its own SDK (Hi3536CV100_SDK_V1.0.4.0), which has no viu: the chip has
+# no video input.
+else ifeq ($(OPENIPC_SOC_FAMILY),hi3536cv100)
+HISILICON_OPENSDK_KMOD_DST = $(TARGET_DIR)/lib/modules/3.18.20/hisilicon
+HISILICON_OPENSDK_HI3536CV100_KO = osal wdt base sys vdec vfmw jpegd tde region \
+	vgs vpss vou hifb hdmi rc venc chnl vedu h264e h265e jpege vda ive \
+	aio ai ao aenc adec tlv_320aic31
+define HISILICON_OPENSDK_INSTALL_TARGET_CMDS
+	$(INSTALL) -m 755 -d $(HISILICON_OPENSDK_KMOD_DST)
+	for m in $(HISILICON_OPENSDK_HI3536CV100_KO); do \
+		$(TARGET_STRIP) --strip-unneeded --remove-section=.comment --remove-section=.note \
+			-o $(HISILICON_OPENSDK_KMOD_DST)/open_$$m.ko $(@D)/kernel/open_$$m.ko || exit 1; \
+		chmod 644 $(HISILICON_OPENSDK_KMOD_DST)/open_$$m.ko; \
+	done
+endef
+
 # hi3521a (Hi3521A, Hi3520DV300): as hi3536dv100 -- mmz, hi_media and the
 # drivers from the SDK's source, the MPP modules relinked from its .ko files
 # (OpenIPC/openhisilicon hi3521a.kbuild), installed stripped as open_*.ko for
@@ -886,9 +908,11 @@ ifeq ($(OPENIPC_SOC_MODEL),hi3531a)
 # The Hi3531A (HI3521A_DIE=hi3531a): what its load_hisilicon loads.
 HISILICON_OPENSDK_HI3521A_KO = mmz hiuser hi_media nvp6124 tp2823
 else
+# gpioi2c: the decoder's bus where the board puts it on two GPIOs the I2C0
+# controller cannot drive (load_hisilicon's ad_attach).
 HISILICON_OPENSDK_HI3521A_KO = mmz hiuser hi_media base sys vdec vfmw jpegd \
 	tde region vgs viu vpss vou hifb hdmi rc venc chnl h264e jpege vda ive \
-	nvp6124 tp2823 aio ai ao aenc adec
+	nvp6124 tp2823 gpioi2c aio ai ao aenc adec
 endif
 define HISILICON_OPENSDK_INSTALL_TARGET_CMDS
 	$(INSTALL) -m 755 -d $(HISILICON_OPENSDK_KMOD_DST)
@@ -1000,7 +1024,7 @@ define HISILICON_OPENSDK_PRUNE_CV6XX_LITE
 endef
 endif
 
-ifneq ($(filter hi3516cv500 hi3516cv200 hi3516cv100 hi3516av100 hi3519v101 hi3516cv300 hi3520dv200 hi3536dv100 hi3521dv100 hi3521a hi3536v100 hi3535 hi3521v100 hi3516cv6xx hi3519dv500,$(OPENIPC_SOC_FAMILY)),)
+ifneq ($(filter hi3516cv500 hi3516cv200 hi3516cv100 hi3516av100 hi3519v101 hi3516cv300 hi3520dv200 hi3536dv100 hi3521dv100 hi3536cv100 hi3521a hi3536v100 hi3535 hi3521v100 hi3516cv6xx hi3519dv500,$(OPENIPC_SOC_FAMILY)),)
 define HISILICON_OPENSDK_FINALIZE_MODULES
 	$(if $(BR2_PER_PACKAGE_DIRECTORIES),rsync -a $(PER_PACKAGE_DIR)/hisilicon-opensdk/target/lib/modules/ $(TARGET_DIR)/lib/modules/)
 	rm -rf $(TARGET_DIR)/lib/modules/*/extra/open_*.ko

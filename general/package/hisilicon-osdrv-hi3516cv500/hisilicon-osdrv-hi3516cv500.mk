@@ -67,9 +67,9 @@ define HISILICON_OSDRV_HI3516CV500_INSTALL_COMMON
 	$(INSTALL) -m 644 -t $(TARGET_DIR)/usr/lib $(HISILICON_OSDRV_HI3516CV500_PKGDIR)/files/lib/libtde.so
 	$(INSTALL) -m 644 -t $(TARGET_DIR)/usr/lib $(HISILICON_OSDRV_HI3516CV500_PKGDIR)/files/lib/libupvqe.so
 	$(INSTALL) -m 644 -t $(TARGET_DIR)/usr/lib $(HISILICON_OSDRV_HI3516CV500_PKGDIR)/files/lib/libVoiceEngine.so
-	$(foreach lib,$(HISILICON_OSDRV_HI3516CV500_VQE_LIBS), \
-		$(INSTALL) -m 644 -t $(TARGET_DIR)/usr/lib $(HISILICON_OSDRV_HI3516CV500_PKGDIR)/files/lib/$(lib) ; \
-	)
+	$(if $(HISILICON_OSDRV_HI3516CV500_VQE_LIBS), \
+		$(INSTALL) -m 644 -t $(TARGET_DIR)/usr/lib \
+			$(addprefix $(HISILICON_OSDRV_HI3516CV500_PKGDIR)/files/lib/,$(HISILICON_OSDRV_HI3516CV500_VQE_LIBS)))
 endef
 
 # opensdk provides .ko modules, sensor .so, libisp.so. osdrv provides
@@ -85,10 +85,9 @@ endef
 # libupvqe.so, so neither libhive_AEC/EQ.so nor libhive_RES{,_ext}.so is
 # loaded.
 #
-# Ultimate only, matching the flavour majestic compiles VQE into. This family
-# has no ultimate defconfig today (every hi3516cv500/av300/dv300 config is
-# lite), so nothing changes for the images that exist — it is wired up so the
-# libraries arrive with the first ultimate config rather than being missed.
+# Ultimate only, matching the flavour majestic compiles VQE into: every
+# hi3516cv500/av300/dv300 image, neo included, since this family is built as
+# ultimate alone.
 ifeq ($(OPENIPC_MAJESTIC),ultimate)
 HISILICON_OSDRV_HI3516CV500_VQE_LIBS = \
 	libhive_common.so libhive_AGC.so libhive_ANR.so \

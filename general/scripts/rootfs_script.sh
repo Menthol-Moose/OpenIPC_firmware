@@ -24,7 +24,7 @@ date +TIME_STAMP=%s >> ${FILE}
 # whose recipe changed, so it is removed here on every build.
 rm -f ${TARGET_DIR}/etc/majestic.yaml
 
-CONF="OSDRV_T30=y|OSDRV_V85X=y|LIBV4L=y|MAVLINK_ROUTER=y|RUBYFPV=y|ONYXFPV=y|WIFIBROADCAST=y|WIFIBROADCAST_NG=y|AUDIO_PROCESSING_OPENIPC=y"
+CONF="AXERA_OSDRV_AX620E=y|OSDRV_T30=y|OSDRV_V85X=y|LIBV4L=y|MAVLINK_ROUTER=y|RUBYFPV=y|ONYXFPV=y|WIFIBROADCAST=y|WIFIBROADCAST_NG=y|AUDIO_PROCESSING_OPENIPC=y"
 if ! grep -qP ${CONF} ${BR2_CONFIG}; then
 	if grep -q "USES_GLIBC=y" "${BR2_CONFIG}"; then
 		# A glibc board used to keep libstdc++ unconditionally, because its
@@ -67,6 +67,19 @@ if grep -q "USES_MUSL=y" ${BR2_CONFIG}; then
 	# anywhere in the target, which covers a NEEDED entry and a dlopen() by
 	# literal name alike, and keeps them for any board that ships C++.
 	for lib in libgcc_s libatomic; do
+		if ! grep -rqaF -D skip --exclude="${lib}.so*" "${lib}.so" ${TARGET_DIR}; then
+			rm -f ${TARGET_DIR}/lib/${lib}.so* ${TARGET_DIR}/usr/lib/${lib}.so*
+		fi
+	done
+fi
+
+# The same on glibc, for the libraries glibc itself never loads: the external
+# toolchain copies libatomic, libnsl and libanl in unasked, and on
+# ssc338q_ultimate nothing names any of them: 28KB of squashfs, on a board
+# whose overlay was a block short of mounting (#3286). libgcc_s stays: glibc dlopen()s it for
+# pthread_cancel. The NSS modules stay too, loaded by a name glibc builds.
+if grep -q "USES_GLIBC=y" ${BR2_CONFIG}; then
+	for lib in libatomic libnsl libanl; do
 		if ! grep -rqaF -D skip --exclude="${lib}.so*" "${lib}.so" ${TARGET_DIR}; then
 			rm -f ${TARGET_DIR}/lib/${lib}.so* ${TARGET_DIR}/usr/lib/${lib}.so*
 		fi
@@ -190,10 +203,14 @@ if [ -f "${NAND_FIT_ITS}" ] && grep -q "^BR2_TARGET_ROOTFS_UBI=y" "${BR2_CONFIG}
 	# @SOC@ is the SoC the FIT is stamped with (sysupgrade's fit_soc reads it);
 	# @PLATFORM@ the BUILD_PLATFORM above (fit_platform reads that one);
 	# @DTB@ is for a family .its whose models each build their own
-	# <model>-demb.dtb (hi3516ev200 family). An .its naming its DTB outright
-	# has no @DTB@ and is copied as it is.
+	# <model>-demb.dtb (hi3516ev200 family); @KERNEL_DTB@ for one whose
+	# defconfigs each name an in-tree devicetree of their own (rv1126 family:
+	# the first of BR2_LINUX_KERNEL_INTREE_DTS_NAME). An .its naming its DTB
+	# outright has neither and is copied as it is.
+	KERNEL_DTB=$(sed -n 's/^BR2_LINUX_KERNEL_INTREE_DTS_NAME="\([^" ]*\).*/\1.dtb/p' "${BR2_CONFIG}")
 	sed -e "s/@SOC@/${OPENIPC_SOC_MODEL}/" -e "s/@PLATFORM@/${PLATFORM}/" \
 		-e "s/@DTB@/${OPENIPC_SOC_MODEL}-demb.dtb/g" \
+		-e "s#@KERNEL_DTB@#${KERNEL_DTB}#g" \
 		"${NAND_FIT_ITS}" > "${FIT_DIR}/nand-fit.its" || exit 1
 	# Every file the stamped .its names: DTBs from the kernel's dts output, at
 	# the path the .its gives them, the kernel from the boot directory.
@@ -294,4 +311,28 @@ if [ -f "${STRIPPER}" ]; then
 		exit 1
 	fi
 	rm -f "${STRIP_TMP}" "${STRIP_ERR}"
+fi
+
+# eMMC images carry a small ext4 rootfs inside a much larger partition: the
+# rv1109_emmc_ultimate target builds 48 MiB, while system_a is 736 MiB. Grow the
+# filesystem to the partition on the first boot (resize2fs is online-safe and
+# a no-op once the filesystem already spans it), so the vendor media
+# libraries and a full majestic fit. Only images that ship resize2fs and an
+# ext4 rootfs get the script; NAND/UBI images do not.
+if grep -q '^BR2_PACKAGE_E2FSPROGS_RESIZE2FS=y' "${BR2_CONFIG}" &&
+   grep -q '^BR2_TARGET_ROOTFS_EXT2_4=y' "${BR2_CONFIG}"; then
+	cat > "${TARGET_DIR}/etc/init.d/S39resize" <<'RESIZE_EOF'
+#!/bin/sh
+# Grow the root filesystem to the partition it lives in. On a filesystem
+# that already fills the partition this only reads the superblock.
+[ -x /sbin/resize2fs ] || exit 0
+case "$(awk '$2 == "/" {print $3}' /proc/mounts 2>/dev/null)" in
+ext2|ext3|ext4)
+	if ! resize2fs /dev/root >/dev/null 2>&1; then
+		echo "S39resize: resize2fs /dev/root failed" > /dev/kmsg 2>/dev/null || true
+	fi
+	;;
+esac
+RESIZE_EOF
+	chmod 755 "${TARGET_DIR}/etc/init.d/S39resize"
 fi

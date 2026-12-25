@@ -138,6 +138,21 @@ Note that `general/scripts/rootfs_script.sh` will apply
 `general/scripts/excludes/<model>_<variant>.list` if it exists, but this repository ships no such
 directory. Those per-device prune lists live in OpenIPC/builder, alongside the device they trim.
 
+### Add a device tree overlay
+
+A board that differs from its family's device tree by a controller's mode or a pin (SD on
+SDIO0 instead of eMMC, a reset line, a sensor's clock) needs one file, and it goes to the
+family's kernel branch in OpenIPC/linux (`<vendor>-<family>`, the tarball this tree builds):
+`arch/<arch>/boot/dts/openipc-overlays/<name>.dtso`. A board that differs too much for an
+overlay, or needs a node or property removed, puts a whole tree there as `<name>.dts` instead.
+A family whose kernel config here has `CONFIG_OF_DTOVERLAY=y` builds every file in that
+directory into its kernel, and the camera's owner picks theirs with `fw_setenv dtoverlay <name>`
+(several: `a,b`, a whole tree only first) and a reboot. Neither can change `/memory` or
+`/reserved-memory`, and the bootloader's `/chosen` always wins. If a name is missing or does not
+apply, the kernel logs why and boots the family's tree unchanged.
+On Novatek the tree comes from the bootloader and has no symbols: an overlay there names its
+nodes by path (`&{/i2c@f0220000}`), not by label, and cannot change `/hdal-memory/media` either.
+
 ### Change or add a package
 
 `general/package/<name>/` holds `Config.in`, `<name>.mk`, and usually `files/`. Forks of upstream
@@ -173,6 +188,12 @@ Summarised from `pr_compliance_checklist.yaml`; the reasoning is in `best_practi
   the board's defconfig installs. `ipctool` looks installed and is not: the package ships
   `ipcinfo`, and `/usr/sbin/ipctool` is an `extutils` arm that downloads the tool at first use.
 - **No runtime patching of vendor blob memory**, and no `kallsyms` address hooking.
+- **No hook points in shared scripts.** A shared `load_<vendor>` or `openipc-claim` does
+  not source a board file or run a directory of steps. A board difference goes in that
+  board's device tree in OpenIPC/linux, which its builder profile selects, or in an overlay
+  there that its owner turns on (*Add a device tree overlay* above). Buttons,
+  status LEDs and board power go to `reset-button` and `gpio.conf`, not to a new
+  overlay script.
 - **`*_SITE` points at an OpenIPC-org repository or a documented upstream**, never a personal
   fork, and a `*_VERSION` bump never becomes less specific than the pin it replaces — a full
   40-character SHA for anything new. `Config.in` help text must name the URL the `.mk` fetches.
@@ -218,9 +239,9 @@ in its own header, and `build-summary.py --self-test` only matters if you edit `
 git diff --name-only origin/master | python3 .github/scripts/ci-matrix.py --stdin
 ```
 
-A change to `general/package/Config.in` builds every board unless the selector can see that it
-only adds or drops `source` lines. CI reads that from the pull request's diff. To get the same
-answer locally, pass the diff:
+A change to `general/package/Config.in` that only adds or drops `source` lines also builds boards
+that enable those packages. CI reads that from the pull request's diff. To get the same answer
+locally, pass the diff:
 
 ```sh
 git diff origin/master -- general/package/Config.in > /tmp/index.diff
@@ -353,9 +374,12 @@ the first time.
 ## CI
 
 `.github/scripts/ci-matrix.py` derives the build matrix from the paths a pull request touches,
-using the real Kconfig `select` and `_DEPENDENCIES` graph. Recognising a path can only *narrow*
-the matrix; shared code, the overlay, the build system and anything it has never heard of widen
-back to everything. A misclassification therefore costs runner time, never coverage.
+using the real Kconfig `select` and `_DEPENDENCIES` graph. A pull request never builds every
+board. It builds the affected ones, or a sample of them above `MAX_AFFECTED`, plus the smoke set
+(one board per way the build can differ) for shared code, the overlay, the build system and
+anything the script has never heard of. The nightly builds the rest, so a green pull request does
+not prove every board. For a change that needs that, such as one that grows every image, a
+maintainer sets the `ci:full` label.
 
 Two things worth knowing before you open the pull request:
 

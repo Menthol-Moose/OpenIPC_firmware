@@ -2,12 +2,12 @@
 
 set_gpio()
 {
-    if [ ! -d "/sys/class/gpio/GPIO$1" ]; then
+    if [ ! -d "/sys/class/gpio/gpio$1" ]; then
         echo $1 > /sys/class/gpio/export
-        echo out > /sys/class/gpio/GPIO$1/direction
+        echo out > /sys/class/gpio/gpio$1/direction
     fi
 
-    echo $2 > /sys/class/gpio/GPIO$1/value
+    echo $2 > /sys/class/gpio/gpio$1/value
 }
 
 # The media pool (vmm.ko's mmz) starts where the kernel's memory, mem= in
@@ -113,8 +113,14 @@ make_room()
 	fw_setenv "$var" "$new" 2>/dev/null || return 0
 	[ "$(fw_printenv -n "$var" 2>/dev/null)" = "$new" ] || return 0
 	logger -s -t load_fullhan "mem=${os_mb}M -> mem=${want}M in U-Boot's $var, for a 32M media pool below the ARC; rebooting"
-	reboot
-	exit 0
+	# A reboot planned here is not a failed boot: give back the attempt it
+	# costs U-Boot's boot counter, which S99bootok has not cleared yet, or
+	# an upgrade that arrives on the last attempt lands in failsafe. It
+	# happens once: the next boot has the lowered mem= and does not get here.
+	command -v bootcount-clear >/dev/null 2>&1 && bootcount-clear
+	reboot && exit 0
+	# Still up: the pool below fits the mem= this kernel has
+	logger -s -t load_fullhan "the reboot failed: mem=${os_mb}M until the next boot"
 }
 
 cd /lib/modules/4.9.129/fullhan
@@ -137,4 +143,9 @@ insmod isp.ko
 insmod vpu.ko #vpu_mode=buf_0_2,buf_1_2
 insmod enc.ko
 insmod jpeg.ko
-#insmod bgm.ko
+# The background model: the encoder's smart mode, which a still scene costs
+# far less in, needs it, and without it every frame is "Unreal Bgm" in
+# /proc/driver/enc. Loaded it takes nothing from the media pool until an
+# application asks for it.
+insmod bgm.ko ||
+	logger -s -t load_fullhan "bgm.ko did not load: the encoder's smart mode is unavailable"

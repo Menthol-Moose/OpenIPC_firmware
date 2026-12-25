@@ -9,6 +9,16 @@ NOVATEK_OSDRV_NT9856X_SITE =
 NOVATEK_OSDRV_NT9856X_LICENSE = MIT
 NOVATEK_OSDRV_NT9856X_LICENSE_FILES = LICENSE
 
+# The CNN engine's driver, for the object detector nvtnpu-models brings:
+# majestic runs the model through kdrv_ai.ko alone, so the rest of the
+# vendor's AI stack (kflow_ai_net, kflow_cnn, kflow_nue*) stays out.
+ifeq ($(BR2_PACKAGE_NVTNPU_MODELS),y)
+define NOVATEK_OSDRV_NT9856X_INSTALL_AI
+	$(INSTALL) -m 755 -d $(TARGET_DIR)/lib/modules/4.19.91/novatek/hdal/kdrv_ai
+	$(INSTALL) -m 644 -t $(TARGET_DIR)/lib/modules/4.19.91/novatek/hdal/kdrv_ai $(NOVATEK_OSDRV_NT9856X_PKGDIR)/files/kmod/hdal/kdrv_ai/kdrv_ai.ko
+endef
+endif
+
 define NOVATEK_OSDRV_NT9856X_INSTALL_TARGET_CMDS
 	$(INSTALL) -m 755 -d $(TARGET_DIR)/etc/sensors
 	$(INSTALL) -m 644 -t $(TARGET_DIR)/etc/sensors $(NOVATEK_OSDRV_NT9856X_PKGDIR)/files/sensor/config/sen_sc*.cfg
@@ -57,6 +67,8 @@ define NOVATEK_OSDRV_NT9856X_INSTALL_TARGET_CMDS
 	$(INSTALL) -m 644 -t $(TARGET_DIR)/lib/modules/4.19.91/novatek/hdal/kflow_audiocapture/unit $(NOVATEK_OSDRV_NT9856X_PKGDIR)/files/kmod/hdal/kflow_audiocapture/unit/kflow_audiocap.ko
 	$(INSTALL) -m 755 -d $(TARGET_DIR)/lib/modules/4.19.91/novatek/hdal/kflow_audioout/unit
 	$(INSTALL) -m 644 -t $(TARGET_DIR)/lib/modules/4.19.91/novatek/hdal/kflow_audioout/unit $(NOVATEK_OSDRV_NT9856X_PKGDIR)/files/kmod/hdal/kflow_audioout/unit/kflow_audioout.ko
+	$(INSTALL) -m 755 -d $(TARGET_DIR)/lib/modules/4.19.91/novatek/hdal/aud_emu
+	$(INSTALL) -m 644 -t $(TARGET_DIR)/lib/modules/4.19.91/novatek/hdal/aud_emu $(NOVATEK_OSDRV_NT9856X_PKGDIR)/files/kmod/hdal/aud_emu/nvt_aud_emu.ko
 	$(INSTALL) -m 755 -d $(TARGET_DIR)/lib/modules/4.19.91/novatek/hdal/kdrv_audioio/audlib_aac
 	$(INSTALL) -m 644 -t $(TARGET_DIR)/lib/modules/4.19.91/novatek/hdal/kdrv_audioio/audlib_aac $(NOVATEK_OSDRV_NT9856X_PKGDIR)/files/kmod/hdal/kdrv_audioio/audlib_aac/nvt_audlib_aac.ko
 	$(INSTALL) -m 755 -d $(TARGET_DIR)/lib/modules/4.19.91/novatek/hdal/kdrv_audioio/audlib_g711
@@ -79,6 +91,10 @@ define NOVATEK_OSDRV_NT9856X_INSTALL_TARGET_CMDS
 	$(INSTALL) -m 644 -t $(TARGET_DIR)/lib/modules/4.19.91/novatek/hdal/awb $(NOVATEK_OSDRV_NT9856X_PKGDIR)/files/kmod/hdal/awb/nvt_awb.ko
 	$(INSTALL) -m 755 -d $(TARGET_DIR)/lib/modules/4.19.91/novatek/hdal/iq
 	$(INSTALL) -m 644 -t $(TARGET_DIR)/lib/modules/4.19.91/novatek/hdal/iq $(NOVATEK_OSDRV_NT9856X_PKGDIR)/files/kmod/hdal/iq/nvt_iq.ko
+	$(INSTALL) -m 755 -d $(TARGET_DIR)/lib/modules/4.19.91/novatek/hdal/kdrv_md
+	$(INSTALL) -m 644 -t $(TARGET_DIR)/lib/modules/4.19.91/novatek/hdal/kdrv_md $(NOVATEK_OSDRV_NT9856X_PKGDIR)/files/kmod/hdal/kdrv_md/kdrv_md.ko
+
+	$(NOVATEK_OSDRV_NT9856X_INSTALL_AI)
 
 	# The vendor modules come unstripped, some with debug_info
 	# (nvt_audlib_aac.ko alone is 845204 bytes), and target-finalize leaves

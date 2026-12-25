@@ -59,14 +59,19 @@ BR2_PACKAGE_LIBCURL_OPENIPC_CURL=y
 # BR2_PACKAGE_LIBCURL_OPENIPC_EXTRA_PROTOCOLS_FEATURES is not set
 BR2_PACKAGE_LIBEVENT_OPENIPC=y
 BR2_PACKAGE_MBEDTLS_OPENIPC=y
+BR2_PACKAGE_OPENIPC_FAILSAFE=y
 BR2_PACKAGE_VTUND_OPENIPC=y
 BR2_PACKAGE_WPA_SUPPLICANT_OPENIPC=y
 # BR2_PACKAGE_WPA_SUPPLICANT_OPENIPC_CLI is not set
 BR2_PACKAGE_USB_MODESWITCH_DATA=y
 BR2_PACKAGE_YAML_CLI=y
 
-# Vendor media modules
-BR2_PACKAGE_NOVATEK_OSDRV_NT9832X=y
+# Media: OpenIPC/opennovatek's open modules, load_novatek, and libhdal
+BR2_PACKAGE_OPENNOVATEK=y
+# vigil, the DVR/NVR application: cameras decoded to HDMI through libhdal
+BR2_PACKAGE_VIGIL=y
+BR2_PACKAGE_VIGIL_RAID=y
+
 BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_GENERAL_PATH)/scripts/post-image-split.sh"
 # OpenIPC's Novatek U-Boot reads the kernel for the size its layout scan
 # finds (the uImage up to the squashfs), not a fixed 2 MiB slot. Its

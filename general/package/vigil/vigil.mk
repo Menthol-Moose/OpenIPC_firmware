@@ -66,6 +66,20 @@ VIGIL_CONF_OPTS += \
 	-DHI3521DV100_LIB_DIR=$(TOOLCHAIN_EXTERNAL_INSTALL_DIR)/sdk/lib
 endif
 
+ifeq ($(BR2_PACKAGE_HISILICON_OSDRV_HI3536CV100),y)
+# Hi3536CV100: vigil's hi3521dv100 platform (the same die) as its third
+# model, built against the SDK headers openhisilicon carries
+# (Hi3536CV100_SDK_V1.0.4.0) and the static MPP archives
+# hisilicon-osdrv-hi3536cv100 keeps, linked into vigild: the SDK's shared
+# libraries are uClibc-only.
+VIGIL_DEPENDENCIES = hisilicon-opensdk hisilicon-osdrv-hi3536cv100
+VIGIL_CONF_OPTS += \
+	-DVIGIL_PLATFORM=hi3521dv100 \
+	-DHI3521DV100_MODEL=hi3536cv100 \
+	-DHI3521DV100_INCLUDE_DIR=$(HISILICON_OPENSDK_DIR)/kernel/include/hi3536cv100 \
+	-DHI3521DV100_LIB_DIR=$(HISILICON_OSDRV_HI3536CV100_PKGDIR)/files/lib
+endif
+
 ifeq ($(BR2_PACKAGE_SIGMASTAR_OSDRV_INFINITY2M),y)
 # The MI headers opensigmastar carries for the i2m NVR SDK libraries that
 # sigmastar-osdrv-infinity2m ships.
@@ -74,6 +88,23 @@ VIGIL_CONF_OPTS += \
 	-DVIGIL_PLATFORM=sigmastar \
 	-DSIGMASTAR_INCLUDE_DIR=$(SIGMASTAR_OPENSDK_DIR)/include/infinity2m \
 	-DSIGMASTAR_LIB_DIR=$(SIGMASTAR_OSDRV_INFINITY2M_PKGDIR)/files/lib
+endif
+
+ifeq ($(BR2_PACKAGE_OPENNOVATEK),y)
+# Novatek (NT98331, NT98332, ...): the open libhdal and its headers that
+# opennovatek installs into staging, built for the board's family.
+VIGIL_DEPENDENCIES = opennovatek
+VIGIL_CONF_OPTS += \
+	-DVIGIL_PLATFORM=novatek \
+	-DNOVATEK_HDAL_INCLUDE_DIR=$(STAGING_DIR)/usr/include/hdal \
+	-DNOVATEK_HDAL_LIB=$(STAGING_DIR)/usr/lib/libhdal.so
+endif
+
+ifeq ($(BR2_PACKAGE_XIONGMAI_OPENSDK_DVR),y)
+# Xiongmai's NVRs (XM8536D): openxiongmai's open modules, which vigil calls
+# through their ioctls (open_vo, open_mmz, open_i2s); no library to link.
+VIGIL_DEPENDENCIES = xiongmai-opensdk-dvr
+VIGIL_CONF_OPTS += -DVIGIL_PLATFORM=xiongmai
 endif
 
 # The configuration file is YAML, read with libyaml.
@@ -85,6 +116,10 @@ VIGIL_DEPENDENCIES += mbedtls-openipc
 
 # Camera sound: AAC (faad2, GPL-2.0-or-later) and Opus (libopus, BSD).
 VIGIL_DEPENDENCIES += faad2 opus
+
+# RTMP pushes: the cameras' G.711 or Opus as AAC (vo-aacenc, Apache-2.0);
+# rtmps:// through mbedTLS (mbedtls-openipc, above).
+VIGIL_DEPENDENCIES += vo-aacenc
 
 # RAID: md and its personalities as modules (none of them in the kernel's
 # image, which the bootloaders of these boards read only 2 MB of), and

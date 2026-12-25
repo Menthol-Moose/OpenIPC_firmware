@@ -2,7 +2,7 @@
 
 insert_sns() {
     case $SENSOR in
-    imx415 | sc401ai | sc430ai | sc500ai | sc501ai | os05a10)
+    imx415 | sc2336 | sc401ai | sc430ai | sc500ai | sc501ai | sc5336 | os05a10)
         devmem 0xf0220000 32 0x00001473
         devmem 0xF0220004 32 0x10000000
         devmem 0xF0220008 32 0x00048100
@@ -20,7 +20,12 @@ insert_sns() {
         devmem 0xF0220038 32 0x00000000
         devmem 0xF022003C 32 0x00000000
 
-        insmod nvt_sen_${SENSOR}.ko sen_cfg_path=/etc/sensors/sen_${SENSOR}.cfg
+        # ipcinfo names every part that reads back 0xce50 SC5336: SC5336,
+        # SC5336P and SC5338 alike. The SC5336P is the one with a driver
+        # here, found on the TP-Link Tapo C530WS (OpenIPC/majestic#487).
+        drv=$SENSOR
+        [ "$SENSOR" = sc5336 ] && drv=sc5336p
+        insmod nvt_sen_${drv}.ko sen_cfg_path=/etc/sensors/sen_${drv}.cfg
         ;;
     *)
         echo "xxxx Invalid sensor type $SENSOR xxxx"
@@ -100,6 +105,9 @@ insert_ko() {
     insmod hdal/kdrv_audioio/kdrv_audio/nvt_kdrv_audio.ko
     insmod hdal/kflow_audiocapture/unit/kflow_audiocap.ko
     insmod hdal/kflow_audioout/unit/kflow_audioout.ko
+    # The external codec that audio capture can select for a board whose
+    # microphone comes in over I2S. It has no hardware behind it.
+    insmod hdal/aud_emu/nvt_aud_emu.ko
     insmod hdal/kdrv_audioio/audlib_aac/nvt_audlib_aac.ko
     insmod hdal/kdrv_audioio/audlib_g711/nvt_audlib_g711.ko
     insmod hdal/kdrv_audioio/audlib_aec/nvt_audlib_aec.ko
@@ -135,12 +143,14 @@ insert_ko() {
 
     #cv
     #insmod hdal/kdrv_ive/kdrv_ive.ko
-    #insmod hdal/kdrv_md/kdrv_md.ko
+    insmod hdal/kdrv_md/kdrv_md.ko
     #insmod hdal/kdrv_dis/kdrv_dis.ko
 
     #ai
-    #insmod hdal/kdrv_ai/kdrv_ai.ko
-    #insmod hdal/kdrv_ai/kdrv_ai.ko ai_net_supported_num=1;
+    # The CNN engine, for majestic's object detection: installed only
+    # where the image carries a model for it (nvtnpu-models), which needs
+    # this driver and none of the kflow_* below.
+    [ -f hdal/kdrv_ai/kdrv_ai.ko ] && insmod hdal/kdrv_ai/kdrv_ai.ko ai_net_supported_num=1
     #insmod hdal/kflow_cnn/kflow_cnn.ko;
     #insmod hdal/kflow_nue/kflow_nue.ko;
     #insmod hdal/kflow_nue2/kflow_nue2.ko;

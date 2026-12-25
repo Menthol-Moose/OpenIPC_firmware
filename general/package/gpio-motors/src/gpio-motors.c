@@ -2,9 +2,12 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -32,6 +35,16 @@ int LIM_ACTIVE = 0;
  * through coil_set() and every coil export starts at coil_off(). */
 int COIL_ACTIVE = 1;
 
+/* Axis-select polarity for 5-pin heads (`ptz_select_invert`): 0 -> 0=pan, 1=tilt; 1 -> 1=pan, 0=tilt. */
+int SELECT_INVERT = 0;
+
+/* Axes whose positive step runs the other way, from fw env `ptz_invert`:
+ * "pan", "tilt" or both, space separated. Reordering ptz_gpio cannot do this
+ * on a 5-pin head -- both axes share the same four phases -- so the step sign
+ * is flipped where the move is run instead. */
+int INVERT_PAN = 0;
+int INVERT_TILT = 0;
+
 /* Set by SIGINT/SIGTERM/SIGHUP, and nothing else is done in the handler. A
  * move killed mid-step would otherwise skip the writes that switch its coils
  * off and leave the last energised ones driving: a stepper heating while it
@@ -46,6 +59,44 @@ static void on_stop(int sig) {
 
 static int coil_off(void) {
 	return !COIL_ACTIVE;
+}
+
+/* One move at a time (#3350). Two moves share the same pins, and the first to
+ * finish unexports them under the other. On Linux 3.3 that is worse than a
+ * failed write: gpio_unexport() holds the sysfs GPIO lock while it waits for
+ * the other move's write, which is waiting for that lock, and both processes
+ * hang until a reboot.
+ *
+ * The lock is an abstract socket name: one process can hold it, and the kernel
+ * frees it when that process is gone, however it ended. flock() would do the
+ * same, but many of our kernels are built without CONFIG_FILE_LOCKING. The
+ * descriptor stays open on success, so the lock outlasts the pin release;
+ * SOCK_CLOEXEC keeps it out of the fw_printenv children.
+ *
+ * A second move is refused, not queued: queued pad presses would go on turning
+ * the head after the button is let go.
+ *
+ * Returns 0 with the lock held, otherwise the errno, and then the caller must
+ * not touch a pin: EADDRINUSE is another move, and after any other error there
+ * is no telling whether one is running. */
+static int move_lock(void) {
+	static const char name[] = "gpio-motors";
+	struct sockaddr_un addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	memcpy(addr.sun_path + 1, name, sizeof(name) - 1);	/* leading NUL: abstract */
+	socklen_t len = offsetof(struct sockaddr_un, sun_path) + sizeof(name);
+
+	int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (fd == -1) {
+		return errno;
+	}
+	if (bind(fd, (struct sockaddr *)&addr, len) == -1) {
+		int err = errno;
+		close(fd);
+		return err;
+	}
+	return 0;
 }
 
 /* CLOCK_MONOTONIC resolution, read once in main(): 1ns on kernels with
@@ -87,11 +138,13 @@ void gpio_clean(int error) {
 		if (PAN_FDS[i] != -1) {
 			close(PAN_FDS[i]);
 		}
-		if (TILT_FDS[i] != -1) {
-			close(TILT_FDS[i]);
-		}
 		gpio_release(PAN_PINS[i], coil_off());
-		gpio_release(TILT_PINS[i], coil_off());
+		if (SELECT_PIN == -1) {
+			if (TILT_FDS[i] != -1) {
+				close(TILT_FDS[i]);
+			}
+			gpio_release(TILT_PINS[i], coil_off());
+		}
 	}
 
 	if (SELECT_FD != -1) {
@@ -313,28 +366,81 @@ void limits_config(int check_motor_pins) {
 	}
 }
 
-/* Strict like ptz_limits: a typo must not flip every coil on, so anything
- * but a lone 0 or 1 -- the whole value, at most one trailing newline --
- * keeps the default and says so. */
-void coil_config(void) {
-	FILE *fp = popen("fw_printenv -n ptz_coil_active 2>/dev/null", "r");
+/* Parse a strict 0/1 U-Boot env flag into *out.
+ * Returns 1 on valid value, 0 if unset/unreadable, -1 if invalid. */
+static int env_bit(const char *name, int *out) {
+	char cmd[64];
+	int len = snprintf(cmd, sizeof(cmd), "fw_printenv -n %s 2>/dev/null", name);
+	if (len < 0 || (size_t)len >= sizeof(cmd)) {
+		return 0;
+	}
+	FILE *fp = popen(cmd, "r");
 	if (fp == NULL) {
-		return;
+		return 0;
 	}
 	char value[8];
 	size_t n = fread(value, 1, sizeof(value), fp);
 	pclose(fp);
 	if (n == 0) {
-		return;		/* unset */
+		return 0;
 	}
 	if (n == 2 && value[1] == '\n') {
 		n = 1;
 	}
-	if (n == 1 && value[0] == '0') {
-		COIL_ACTIVE = 0;
-	} else if (n != 1 || value[0] != '1') {
+	if (n == 1 && (value[0] == '0' || value[0] == '1')) {
+		*out = value[0] - '0';
+		return 1;
+	}
+	return -1;
+}
+
+void coil_config(void) {
+	int v = COIL_ACTIVE;
+	int rc = env_bit("ptz_coil_active", &v);
+	if (rc > 0) {
+		COIL_ACTIVE = v;
+	} else if (rc < 0) {
 		printf("ptz_coil_active: expected 0 or 1 - coils stay active-high\n");
 	}
+}
+
+void select_config(void) {
+	int v = SELECT_INVERT;
+	int rc = env_bit("ptz_select_invert", &v);
+	if (rc > 0) {
+		SELECT_INVERT = v;
+	} else if (rc < 0) {
+		printf("ptz_select_invert: expected 0 or 1 - select polarity stays default (0=pan, 1=tilt)\n");
+	}
+}
+
+/* fw env `ptz_invert`: which axes move the other way. A value that is not
+ * pan or tilt leaves both alone -- a typo should not silently turn a head. */
+void invert_config(void) {
+	FILE *fp = popen("fw_printenv -n ptz_invert 2>/dev/null", "r");
+	if (fp == NULL) {
+		return;
+	}
+
+	char line[64];
+	if (fgets(line, sizeof(line), fp) != NULL) {
+		line[strcspn(line, "\r\n")] = 0;
+		char *token = strtok(line, " ");
+		while (token != NULL) {
+			if (strcmp(token, "pan") == 0) {
+				INVERT_PAN = 1;
+			} else if (strcmp(token, "tilt") == 0) {
+				INVERT_TILT = 1;
+			} else {
+				printf("ptz_invert: expected pan or tilt, got '%s' - nothing inverted\n", token);
+				INVERT_PAN = 0;
+				INVERT_TILT = 0;
+				break;
+			}
+			token = strtok(NULL, " ");
+		}
+	}
+	pclose(fp);
 }
 
 void gpio_config() {
@@ -485,39 +591,45 @@ void axis_backoff(const int pins[4], const int fds[4], int level, int steps, int
 	}
 }
 
-void axis_run(const int pins[4], const int fds[4], int level, int steps, int delay) {
+/* `steps` is the direction the caller asked for: it picks the end switch in
+ * `ptz_limits` (which documents pan+ / tilt+ as the switch a positive move
+ * runs into) and words the end-stop messages. `invert` (ptz_invert) reverses
+ * the coil sequence only, so an inverted axis keeps its end-stop protection
+ * and its messages name the direction the user asked for. */
+void axis_run(const int pins[4], const int fds[4], int level, int steps, int delay, int invert) {
 	int remaining = abs(steps);
 	if (remaining == 0) {
 		return;
 	}
+	int driven = invert ? -steps : steps;
 	/* select first: the back-off below drives the coils too, and on a
 	 * shared-coil head they still belong to the other axis until here */
 	if (SELECT_PIN != -1) {
-		gpio_set(SELECT_FD, SELECT_PIN, level);
+		gpio_set(SELECT_FD, SELECT_PIN, level ^ SELECT_INVERT);
 		delay_us(100);
 	}
 
 	int lim = level * 2 + (steps < 0 ? 1 : 0);	/* level doubles as the axis index: 0 pan, 1 tilt */
 	if (limit_hit(lim)) {
 		printf("%s: already at %s end stop\n", level ? "tilt" : "pan", steps < 0 ? "negative" : "positive");
-		axis_backoff(pins, fds, level, steps, delay, lim, -1);
+		axis_backoff(pins, fds, level, driven, delay, lim, -1);
 		return;
 	}
 
-	const int (*seq)[4] = (steps < 0) ? REVERSE_STEP_SEQUENCE : STEP_SEQUENCE;
+	const int (*seq)[4] = (driven < 0) ? REVERSE_STEP_SEQUENCE : STEP_SEQUENCE;
 
 	int micro = 0, phase = -1;
 	while (remaining > 0 && !STOP) {
 		if (limit_hit(lim)) {
 			printf("%s: end stop reached, %d steps not done\n", level ? "tilt" : "pan", remaining);
-			axis_backoff(pins, fds, level, steps, delay, lim, phase);
+			axis_backoff(pins, fds, level, driven, delay, lim, phase);
 			break;
 		}
 		for (int i = 0; i < 4; i++) {
 			coil_set(fds[i], pins[i], seq[micro][i]);
 		}
 		/* REVERSE_STEP_SEQUENCE[m] is STEP_SEQUENCE[7 - m] */
-		phase = (steps < 0) ? 7 - micro : micro;
+		phase = (driven < 0) ? 7 - micro : micro;
 
 		delay_us(delay);
 		if (++micro >= 8) {
@@ -560,6 +672,16 @@ int main(int argc, char *argv[]) {
 	}
 	int delay = delay_ms * 1000;
 
+	int err = move_lock();
+	if (err == EADDRINUSE) {
+		fprintf(stderr, "another move is in progress - not moving\n");
+		return 1;
+	}
+	if (err != 0) {
+		fprintf(stderr, "Unable to take the move lock: [%d] %s - not moving\n", err, strerror(err));
+		return 1;
+	}
+
 	struct timespec res;
 	if (clock_getres(CLOCK_MONOTONIC, &res) == 0) {
 		CLOCK_RES_NS = res.tv_sec ? 1000000000L : res.tv_nsec;
@@ -575,10 +697,16 @@ int main(int argc, char *argv[]) {
 
 	gpio_config();
 	coil_config();
+	if (SELECT_PIN != -1) {
+		select_config();
+	}
+	invert_config();
 	limits_config(1);
 	for (int i = 0; i < 4; i++) {
 		gpio_export(PAN_PINS[i], coil_off());
-		gpio_export(TILT_PINS[i], coil_off());
+		if (SELECT_PIN == -1) {
+			gpio_export(TILT_PINS[i], coil_off());
+		}
 	}
 
 	if (SELECT_PIN != -1) {
@@ -587,16 +715,16 @@ int main(int argc, char *argv[]) {
 
 	for (int i = 0; i < 4; i++) {
 		PAN_FDS[i] = gpio_open(PAN_PINS[i]);
-		TILT_FDS[i] = gpio_open(TILT_PINS[i]);
+		TILT_FDS[i] = (SELECT_PIN == -1) ? gpio_open(TILT_PINS[i]) : PAN_FDS[i];
 	}
 
 	if (SELECT_PIN != -1) {
 		SELECT_FD = gpio_open(SELECT_PIN);
 	}
 
-	axis_run(PAN_PINS, PAN_FDS, 0, pan_steps, delay);
+	axis_run(PAN_PINS, PAN_FDS, 0, pan_steps, delay, INVERT_PAN);
 	if (!STOP) {
-		axis_run(TILT_PINS, TILT_FDS, 1, tilt_steps, delay);
+		axis_run(TILT_PINS, TILT_FDS, 1, tilt_steps, delay, INVERT_TILT);
 	}
 	gpio_clean(0);
 

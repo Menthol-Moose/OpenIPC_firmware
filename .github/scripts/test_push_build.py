@@ -191,6 +191,17 @@ class Platforms(unittest.TestCase):
         self.assertEqual(plats["gk7205v200_lite_hisilicon-ipc-a"]["sizes"]["flash_mb"], 8)
         self.assertEqual(plats["t31-lite"]["sizes"]["flash_mb"], 16)
 
+    def test_a_split_only_board_is_listed_without_reports(self):
+        plats = push_build.collect_platforms(None, self.assets(
+            "openipc.xm530-nor-lite-split.tgz", "gk7205v200_lite_hisilicon-ipc-a-nor-split.tgz"))
+        self.assertEqual([p["name"] for p in plats], ["gk7205v200_lite_hisilicon-ipc-a", "xm530-lite"])
+
+    def test_plain_and_split_archives_are_one_platform(self):
+        plats = push_build.collect_platforms(None, self.assets(
+            "openipc.ssc338q-nor-lite.tgz", "openipc.ssc338q-nor-lite-split.tgz",
+            "ssc338q_fpv_emax-wyvern-link-nor.tgz", "ssc338q_fpv_emax-wyvern-link-nor-split.tgz"))
+        self.assertEqual([p["name"] for p in plats], ["ssc338q-lite", "ssc338q_fpv_emax-wyvern-link"])
+
     def test_a_report_and_its_tarball_are_one_platform(self):
         with tempfile.TemporaryDirectory() as t:
             reports = Path(t)
@@ -210,9 +221,16 @@ class Aliases(unittest.TestCase):
             (cfgs / "gk7205v300_lite_defconfig").write_text(
                 'BR2_OPENIPC_SOC_MODEL="gk7205v300"\nBR2_OPENIPC_SOC_ALIASES="gk7205v210"\n')
             (cfgs / "gk7202v300_lite_defconfig").write_text('BR2_OPENIPC_SOC_MODEL="gk7202v300"\n')
+            # An alias with a hyphen of its own keeps it whole.
+            nvt = root / "br-ext-chip-novatek" / "configs"
+            nvt.mkdir(parents=True)
+            (nvt / "nt98332_lite_defconfig").write_text(
+                'BR2_OPENIPC_SOC_MODEL="nt98332"\nBR2_OPENIPC_SOC_ALIASES="nt98332-a64 nt98332g"\n')
             # First model in sorted order keeps a contested chip; a model is
             # never its own alias; a defconfig without aliases adds nothing.
-            self.assertEqual(soc_aliases.scan(root), {"gk7205v210": "gk7205v200"})
+            self.assertEqual(soc_aliases.scan(root),
+                             {"gk7205v210": "gk7205v200", "nt98332-a64": "nt98332",
+                              "nt98332g": "nt98332"})
 
     def test_the_real_tree_parses(self):
         root = Path(__file__).resolve().parents[2]
